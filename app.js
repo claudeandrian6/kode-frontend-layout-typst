@@ -1405,7 +1405,7 @@ function setSelection(ids, primaryId = null, pageHint = null, shouldScroll = fal
     if (grpObj) grpObj.hidden = false;
     if (grpPar) grpPar.hidden = true;
     const defaultPct = blk.jenis === "table"
-      ? Math.round((Number(blk.style?.font_size ?? 11) / 11) * 100)
+      ? Math.round((Number(blk.style?.font_size ?? 10) / 10) * 100)
       : 100;
     const pct = Math.round(Number(blk.style?.width_pct ?? defaultPct));
     const skalaEl = document.getElementById("prop-skala");
@@ -1758,7 +1758,7 @@ function onBoxHandleDown(e, boxEl, dir) {
 
   if (kind === "figure" || kind === "table") {
     const defaultPct = kind === "table"
-      ? Math.round((Number(blk?.style?.font_size ?? 11) / 11) * 100)
+      ? Math.round((Number(blk?.style?.font_size ?? 10) / 10) * 100)
       : 100;
     window.EditorState.pointer = {
       mode: "resize-box",
@@ -2563,7 +2563,7 @@ function onPointerUp() {
   } else if (p.mode === "resize-box" && p.newPct !== undefined) {
     const stylePatch = { width_pct: p.newPct, span: p.newSpan };
     if (p.kind === "table") {
-      stylePatch.font_size = Number(Math.max(7.5, Math.min(13.5, 11 * (p.newPct / 100))).toFixed(2));
+      stylePatch.font_size = Number(Math.max(7.5, Math.min(13.5, 10 * (p.newPct / 100))).toFixed(2));
       stylePatch.cell_pad = Number(Math.max(1.5, Math.min(7.0, 4 * (p.newPct / 100))).toFixed(2));
     }
     if (p.inFreezeMode) {
@@ -3780,7 +3780,7 @@ function bindToolbarAndInspector() {
     const blk = getEffectiveBlock(bid);
     const stylePatch = { width_pct: pct };
     if (blk?.jenis === "table") {
-      stylePatch.font_size = Number(Math.max(7.5, Math.min(13.5, 11 * (pct / 100))).toFixed(2));
+      stylePatch.font_size = Number(Math.max(7.5, Math.min(13.5, 10 * (pct / 100))).toFixed(2));
       stylePatch.cell_pad = Number(Math.max(1.5, Math.min(7.0, 4 * (pct / 100))).toFixed(2));
     }
     recordEditDraft(bid, { style: withFreezeSlotPatch(bid, stylePatch) });
