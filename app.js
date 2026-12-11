@@ -672,14 +672,36 @@ function getReconstructedSegments() {
   for (const seg of rawAll) {
     if (seg.type === "meta" || seg.type === "figure" || seg.type === "table") continue;
     if (seg.frozen) {
+      const segPage = Number(seg.page) || 1;
+      const segX = Number(seg.x) || 76.54;
+      const segY = Number(seg.y) || 102.4;
+      const segCol = Number(seg.column) || (segX < 290 ? 1 : 2);
+      const segFx = Number(seg.freeze_x) || 0;
+      const segFy = Number(seg.freeze_y) || 0;
+      let segH = Number(seg.height) || 14;
+      if (Math.abs(segFx) <= 0.05 && Math.abs(segFy) <= 0.05) {
+        const pageLines = S.pageTextLines?.[segPage]?.[segCol];
+        if (Array.isArray(pageLines)) {
+          const matched = pageLines.filter(ln => {
+            const mid = (ln.top + ln.bottom) / 2;
+            return mid >= segY - 2.5 && mid <= segY + segH + 1.0;
+          });
+          if (matched.length > 0) {
+            const tightBottom = matched[matched.length - 1].bottom + 0.4;
+            if (tightBottom < segY + segH - 3.5) {
+              segH = Math.max(11, Number((tightBottom - segY).toFixed(2)));
+            }
+          }
+        }
+      }
       results.push({
         id: seg.id, type: seg.type || "paragraph", label: seg.label || seg.id,
-        nomor: seg.nomor ?? null, page: Number(seg.page) || 1,
-        column: Number(seg.column) || 1, span: seg.span || "column",
-        x: Number(seg.x) || 76.54, y: Number(seg.y) || 102.4,
-        width: Number(seg.width) || 213.6, height: Number(seg.height) || 14,
+        nomor: seg.nomor ?? null, page: segPage,
+        column: segCol, span: seg.span || "column",
+        x: segX, y: segY,
+        width: Number(seg.width) || 213.6, height: segH,
         segCount: 1, frozen: true,
-        freeze_x: Number(seg.freeze_x) || 0, freeze_y: Number(seg.freeze_y) || 0
+        freeze_x: segFx, freeze_y: segFy
       });
     }
   }
@@ -852,17 +874,36 @@ function getFreezeSlotHeight(bid, fallbackH = 0) {
   const S = window.EditorState;
   const rawBlk = (S.blocks || []).find(b => b.id === bid);
   const effBlk = getEffectiveBlock(bid);
-  const existing = Number(rawBlk?.style?.freeze_slot_h || effBlk?.style?.freeze_slot_h || 0);
-  if (existing > 1) return Number(existing.toFixed(1));
+  const isLocalSplit = Boolean(S._localSplitStyles?.[bid]);
+  const effSlotRaw = effBlk?.style?.freeze_slot_h;
+  const rawSlotRaw = rawBlk?.style?.freeze_slot_h;
+  const existing = Number(effSlotRaw !== undefined ? effSlotRaw : (rawSlotRaw || 0));
+  const srvLead = isLocalSplit ? 0 : Number(rawBlk?.style?.leading || 0);
+  const effLead = Number(effBlk?.style?.leading || 0);
   const segs = (S.layoutSegments || []).filter(s => s && s.id === bid);
+  if (existing > 1) {
+    if (
+      segs.length === 1 &&
+      S.pageTextLines?.[Number(segs[0].page)] &&
+      Number(fallbackH) > 1 &&
+      Number(fallbackH) < existing - 3 &&
+      Math.abs(srvLead) <= 0.005 &&
+      Math.abs(effLead) <= 0.005
+    ) {
+      return Number(Number(fallbackH).toFixed(1));
+    }
+    return Number(existing.toFixed(1));
+  }
   const uniquePages = new Set(segs.map(s => Number(s.page)));
   if (uniquePages.size > 1) return 0;
   if (segs.length > 1) return 0;
   if (segs.length === 1 && Number(segs[0].height) > 1) {
-    const srvLead = Number(rawBlk?.style?.leading || 0);
     if (Math.abs(srvLead) > 0.005 && isParagraphStretchKind(rawBlk?.jenis || segs[0].type)) {
       const nLines = estimateParagraphLines(Number(segs[0].height), srvLead, 0);
       return Number((nLines * GRID_STEP_PT).toFixed(1));
+    }
+    if (S.pageTextLines?.[Number(segs[0].page)] && Number(fallbackH) > 1 && Number(fallbackH) < Number(segs[0].height) - 3) {
+      return Number(Number(fallbackH).toFixed(1));
     }
     return Number(Number(segs[0].height).toFixed(1));
   }
@@ -885,13 +926,30 @@ function estimateParagraphLinesForBlock(bid, fallbackH, origLeading = 0, serverL
   const S = window.EditorState;
   const rawBlk = (S.blocks || []).find(b => b.id === bid);
   const effBlk = getEffectiveBlock(bid);
-  const freezeSlotH = Number(rawBlk?.style?.freeze_slot_h || effBlk?.style?.freeze_slot_h || 0);
+  const isLocalSplit = Boolean(S._localSplitStyles?.[bid]);
+  const effServerLead = isLocalSplit ? 0 : Number(serverLeading || 0);
+  const effSlotRaw = effBlk?.style?.freeze_slot_h;
+  const rawSlotRaw = rawBlk?.style?.freeze_slot_h;
+  const freezeSlotH = Number(effSlotRaw !== undefined ? effSlotRaw : (rawSlotRaw || 0));
+  const rawSegs = (S.layoutSegments || []).filter(s => s && s.id === bid);
   if (freezeSlotH > 1) {
+    if (
+      Math.abs(origLeading) <= 0.005 &&
+      Math.abs(effServerLead) <= 0.005 &&
+      rawSegs.length === 1 &&
+      S.pageTextLines?.[Number(rawSegs[0].page)] &&
+      Number(fallbackH) > 1 &&
+      Number(fallbackH) < freezeSlotH - 3
+    ) {
+      return estimateParagraphLines(Number(fallbackH), origLeading, 0);
+    }
     return estimateParagraphLines(freezeSlotH, 0, freezeSlotH);
   }
-  const rawSegs = (S.layoutSegments || []).filter(s => s && s.id === bid);
   if (rawSegs.length === 1 && Number(rawSegs[0].height) > 1) {
-    return estimateParagraphLines(Number(rawSegs[0].height), serverLeading, 0);
+    if (S.pageTextLines?.[Number(rawSegs[0].page)] && Number(fallbackH) > 1 && Number(fallbackH) < Number(rawSegs[0].height) - 3 && Math.abs(effServerLead) <= 0.005) {
+      return estimateParagraphLines(Number(fallbackH), origLeading, 0);
+    }
+    return estimateParagraphLines(Number(rawSegs[0].height), effServerLead, 0);
   }
   return estimateParagraphLines(fallbackH, origLeading, 0);
 }
@@ -932,20 +990,31 @@ function getSegmentStretchMeta(bid, segIdx, segCount, fallbackSegH = 0) {
   const S = window.EditorState;
   const rawBlk = (S.blocks || []).find(b => b.id === bid);
   const effBlk = getEffectiveBlock(bid);
+  const isLocalSplit = Boolean(S._localSplitStyles?.[bid]);
   if (segCount <= 1) {
-    const srvLead = Number(rawBlk?.style?.leading || 0);
+    const srvLead = isLocalSplit ? 0 : Number(rawBlk?.style?.leading || 0);
     const effLead = Number(effBlk?.style?.leading || 0);
     const slotH = getFreezeSlotHeight(bid, fallbackSegH);
     const estLines = estimateParagraphLinesForBlock(bid, fallbackSegH, effLead, srvLead);
     return { segIdx: 0, segCount: 1, srvLead, effLead, slotH, estLines };
   }
-  const srvLead = Number(getSegMapVal(rawBlk?.style?.seg_leadings, segIdx, rawBlk?.style?.leading || 0) || 0);
+  const srvLead = isLocalSplit ? 0 : Number(getSegMapVal(rawBlk?.style?.seg_leadings, segIdx, rawBlk?.style?.leading || 0) || 0);
   const effLead = Number(getSegMapVal(effBlk?.style?.seg_leadings, segIdx, effBlk?.style?.leading || 0) || 0);
   const srvSlot = getSegMapVal(effBlk?.style?.seg_slot_hs, segIdx, null) ?? getSegMapVal(rawBlk?.style?.seg_slot_hs, segIdx, 0);
   const rawSegs = sortSegmentsFlow((S.layoutSegments || []).filter(s => s && s.id === bid));
   const rawSeg = rawSegs[segIdx] || null;
-  const rawSegH = rawSeg && Number(rawSeg.height) > 1 ? Number(rawSeg.height) : Number(fallbackSegH || 0);
-  const slotH = computeSegmentSlotH(rawSegH, srvLead, srvSlot);
+  const hasPdfLinesSeg = Boolean(rawSeg && S.pageTextLines?.[Number(rawSeg.page)]);
+  const useTightFallback = hasPdfLinesSeg && Number(fallbackSegH) > 1 && Number(fallbackSegH) < Number(rawSeg.height) - 3 && Math.abs(srvLead) <= 0.005;
+  const rawSegH = useTightFallback
+    ? Number(fallbackSegH)
+    : (rawSeg && Number(rawSeg.height) > 1 ? Number(rawSeg.height) : Number(fallbackSegH || 0));
+  const useTightOverSrvSlot = Number(srvSlot) > 1 &&
+    hasPdfLinesSeg &&
+    Math.abs(srvLead) <= 0.005 &&
+    Math.abs(effLead) <= 0.005 &&
+    Number(fallbackSegH) > 1 &&
+    Number(fallbackSegH) < Number(srvSlot) - 3;
+  const slotH = computeSegmentSlotH(rawSegH, srvLead, useTightOverSrvSlot ? 0 : srvSlot);
   const estLines = slotH > 1
     ? estimateParagraphLines(slotH, 0, slotH)
     : estimateParagraphLines(rawSegH || fallbackSegH, effLead, 0);
@@ -979,6 +1048,88 @@ function buildMultiSegStretchPatch(bid, segIdx, segCount, origSegH, nextLeading)
     seg_leadings: nextSegLeadings,
     seg_slot_hs: nextSegSlotHs
   };
+}
+
+function getPageColumnBottomLimit(pageNum) {
+  const S = window.EditorState;
+  const p = Number(pageNum) || 1;
+  const draftKaki = S.draft?.kaki_naik?.[p];
+  const rawBaris = draftKaki !== undefined ? Number(draftKaki) : (Number(S.kakiNaikMap?.[p]) || 0);
+  const barisKaki = Math.max(-2, Math.min(2, Number.isFinite(rawBaris) ? rawBaris : 0));
+  // Mendukung kaki_naik positif (batas naik) maupun negatif (-11/-22pt menurunkan batas)
+  return Number((762.4 - (barisKaki * GRID_STEP_PT)).toFixed(2));
+}
+
+function getCurrentRenderedStretchH(origH, origSlotH, origLeading, estLines, pageNum = null) {
+  const S = window.EditorState;
+  const gaps = Math.max(1, (Number(estLines) || 2) - 1);
+  const slotBased = Number(origSlotH) > 1
+    ? Math.max(11, Number((Number(origSlotH) + (Number(origLeading) || 0) * gaps).toFixed(2)))
+    : 0;
+  const boxH = Math.max(11, Number(origH || 11));
+  if (pageNum != null && Boolean(S.pageTextLines?.[Number(pageNum)])) {
+    return slotBased > 1 ? Math.min(boxH, slotBased) : boxH;
+  }
+  return slotBased > 1 ? slotBased : boxH;
+}
+
+function getStretchBottomLimit(pageNum, colNum, effTop, curRenderedH, excludeBid = null) {
+  const S = window.EditorState;
+  let limit = getPageColumnBottomLimit(pageNum);
+  let hitKind = "footer";
+  const curBottom = Number(effTop || 0) + Number(curRenderedH || 0);
+  const p = Number(pageNum) || 1;
+  const col = Number(colNum) || 1;
+  const deleted = new Set(S.draft?.deletes || []);
+  const segs = typeof getReconstructedSegments === "function" ? getReconstructedSegments() : (S.layoutSegments || []);
+  for (const s of (segs || [])) {
+    if (!s || (s.type !== "figure" && s.type !== "table")) continue;
+    if (s.id === excludeBid || deleted.has(s.id)) continue;
+    if (Number(s.page) !== p) continue;
+    const sCol = Number(s.column) || 0;
+    if (!(s.span === "page" || sCol === 0 || sCol === col)) continue;
+    const rawOb = (S.blocks || []).find(b => b.id === s.id);
+    const effOb = getEffectiveBlock(s.id);
+    const dyOb = (Number(effOb?.style?.freeze_y || 0) - Number(rawOb?.style?.freeze_y || 0))
+      + (Number(effOb?.style?.spacing_above || 0) - Number(rawOb?.style?.spacing_above || 0));
+    const objTop = Number(s.y || 0) + dyOb;
+    if (objTop >= curBottom - 2.0) {
+      const candidateLimit = Number((objTop - 2.0).toFixed(2));
+      if (candidateLimit < limit) {
+        limit = candidateLimit;
+        hitKind = "object";
+      }
+    }
+  }
+  return { limit, hitKind };
+}
+
+function clampStretchDeltaH(rawDyPt, snapStretch, maxPositiveH, effTop, curRenderedH, pageNum, colNum, bid) {
+  const { limit, hitKind } = getStretchBottomLimit(pageNum, colNum, effTop, curRenderedH, bid);
+  const availDown = Math.max(0, limit - (Number(effTop || 0) + Number(curRenderedH || 0)));
+  let capDown;
+  if (snapStretch) {
+    // Toleransi +2.2pt meredam padding bbox PDF.js pada celah tepat 1 baris (~9.8-10.4pt) agar tetap snap ke +11pt
+    const snappedCap = Math.floor((availDown + 2.2) / GRID_STEP_PT) * GRID_STEP_PT;
+    if (snappedCap > 0) {
+      capDown = hitKind === "object"
+        ? Math.min(snappedCap, Number(availDown.toFixed(1)))
+        : snappedCap;
+    } else if (availDown >= 4.0) {
+      capDown = Number(availDown.toFixed(1));
+    } else {
+      capDown = 0;
+    }
+  } else {
+    capDown = Number(availDown.toFixed(1));
+  }
+  const maxUp = Math.min(maxPositiveH, capDown);
+  const rawTarget = snapStretch
+    ? Math.round(rawDyPt / GRID_STEP_PT) * GRID_STEP_PT
+    : Number(rawDyPt.toFixed(1));
+  const deltaH = Math.max(-22, Math.min(maxUp, rawTarget));
+  const clampedBottom = (rawTarget > maxUp + 0.05) && (rawDyPt > 0);
+  return { deltaH, clampedBottom, hitKind, limit, availDown };
 }
 
 function guardFreezeInspectorEdit(bid) {
@@ -1163,9 +1314,12 @@ function buildInteractiveOverlay(pageEl, pageNum) {
         box.classList.add("frozen-box");
       }
     }
-    const serverLeading = segPos.count > 1
-      ? Number(getSegMapVal(rawBlk?.style?.seg_leadings, segPos.idx, rawBlk?.style?.leading || 0) || 0)
-      : Number(rawBlk?.style?.leading || 0);
+    const isLocalSplit = Boolean(S._localSplitStyles?.[seg.id]);
+    const serverLeading = isLocalSplit
+      ? 0
+      : (segPos.count > 1
+          ? Number(getSegMapVal(rawBlk?.style?.seg_leadings, segPos.idx, rawBlk?.style?.leading || 0) || 0)
+          : Number(rawBlk?.style?.leading || 0));
     const effLeading = segPos.count > 1
       ? Number(getSegMapVal(blk?.style?.seg_leadings, segPos.idx, blk?.style?.leading || 0) || 0)
       : Number(blk?.style?.leading || 0);
@@ -1893,6 +2047,7 @@ function onBoxPointerDown(e, boxEl) {
     bid,
     kind,
     page,
+    colNum: parseInt(boxEl.dataset.column, 10) || ((parseFloat(boxEl.style.left) || 0) < 295 ? 1 : 2),
     additive,
     useFreezeMode,
     wasLockedOnDown,
@@ -2015,10 +2170,12 @@ function onBoxHandleDown(e, boxEl, dir) {
       bid,
       kind,
       page,
+      colNum: parseInt(boxEl.dataset.column, 10) || (origLeft < 295 ? 1 : 2),
       dir,
       inFreezeMode: freezeCtx,
       origFx: Number(blk?.style?.freeze_x || 0),
       origFy: Number(blk?.style?.freeze_y || 0),
+      serverFy: Number(rawBlk?.style?.freeze_y || 0),
       origLeading: segMeta.effLead,
       serverLeading: segMeta.srvLead,
       origFreezeW: Number(blk?.style?.freeze_w || 0),
@@ -2232,14 +2389,18 @@ function onPointerMove(e) {
         (p.origSlotH > 1) &&
         (p.estLines || 1) >= 2 &&
         Math.abs(dxPt) < 8 &&
-        Math.abs(rawDyPt) <= 38
+        Math.abs(rawDyPt) <= 80
       );
       if (isSmartStretch) {
         p.smartStretchApplied = true;
         const snapStretch = !e.shiftKey;
-        const deltaH = snapStretch
-          ? Math.max(-22, Math.min(33, Math.round(rawDyPt / GRID_STEP_PT) * GRID_STEP_PT))
-          : Number(Math.max(-22, Math.min(33, rawDyPt)).toFixed(1));
+        const effTop = p.origTop + Number(clickedItem.baseDy || 0);
+        const curRenderedH = getCurrentRenderedStretchH(p.origH, p.origSlotH, p.origLeading, p.estLines, p.page);
+        const { deltaH, clampedBottom, hitKind } = clampStretchDeltaH(
+          rawDyPt, snapStretch, 33, effTop, curRenderedH, p.page, p.colNum, p.bid
+        );
+        p.stretchClampedBottom = clampedBottom;
+        p.stretchClampedKind = hitKind;
         const gaps = Math.max(1, (p.estLines || 2) - 1);
         const nextLeading = Number(Math.max(-3.5, Math.min(12.0, (p.origLeading || 0) + (deltaH / gaps))).toFixed(3));
         const effDeltaH = Number(((nextLeading - (p.origLeading || 0)) * gaps).toFixed(1));
@@ -2259,17 +2420,24 @@ function onPointerMove(e) {
         item.el.style.transform = (Math.abs(curBaseDx) > 0.05 || Math.abs(curBaseDy) > 0.05)
           ? `translate(${curBaseDx}pt, ${curBaseDy}pt)`
           : "";
-        item.el.style.height = `${Math.max(11, p.origH + effDeltaH).toFixed(1)}pt`;
+        item.el.style.height = `${Math.max(11, curRenderedH + effDeltaH).toFixed(1)}pt`;
         const badge = item.el.querySelector?.(".wasm-box-badge");
         if (badge) {
           const segTag = (p.clickedSegCount || 1) > 1 ? ` (Bag.${(p.clickedSegIdx || 0) + 1})` : "";
-          badge.textContent = `${item.bid}${segTag} • 🔓 Regang ${effDeltaH >= 0 ? "+" : ""}${effDeltaH}pt (Leading ${nextLeading >= 0 ? "+" : ""}${nextLeading.toFixed(2)}pt)`;
+          if (clampedBottom && Math.abs(effDeltaH) < 0.05) {
+            badge.textContent = `${item.bid}${segTag} • ⛔ Batas bawah ${hitKind === "object" ? "objek" : "halaman"} tercapai`;
+          } else if (clampedBottom) {
+            badge.textContent = `${item.bid}${segTag} • 🔓 Regang +${effDeltaH}pt (batas bawah)`;
+          } else {
+            badge.textContent = `${item.bid}${segTag} • 🔓 Regang ${effDeltaH >= 0 ? "+" : ""}${effDeltaH}pt (Leading ${nextLeading >= 0 ? "+" : ""}${nextLeading.toFixed(2)}pt)`;
+          }
         }
         return;
       }
 
       if (p.smartStretchApplied && clickedItem?.el) {
         p.smartStretchApplied = false;
+        p.stretchClampedBottom = false;
         clickedItem.el.style.height = `${p.origH.toFixed(1)}pt`;
       }
 
@@ -2282,7 +2450,17 @@ function onPointerMove(e) {
         const curBaseDx = Number(item.baseDx || 0);
         const curBaseDy = Number(item.baseDy || 0);
         const nextFx = Number(Math.max(-500, Math.min(500, (item.origFx || 0) + dxPt)).toFixed(1));
-        const nextFy = Number(Math.max(-800, Math.min(800, (item.origFy || 0) + dyPt)).toFixed(1));
+        let nextFy = Number(Math.max(-800, Math.min(800, (item.origFy || 0) + dyPt)).toFixed(1));
+        if (isParagraphStretchKind(p.kind) && !e.altKey) {
+          const botLimit = getPageColumnBottomLimit(item.page || p.page);
+          const itemH = item.el === p.boxEl
+            ? getCurrentRenderedStretchH(parseFloat(item.el.style.height) || 11, p.origSlotH, p.origLeading, p.estLines, item.page || p.page)
+            : (parseFloat(item.el.style.height) || 11);
+          const maxFy = Number((botLimit - (item.origTop + curBaseDy + itemH) + (item.origFy || 0)).toFixed(1));
+          if (nextFy > maxFy && dyPt > 0) {
+            nextFy = Math.min(nextFy, Math.max(item.origFy || 0, maxFy));
+          }
+        }
         item.nextFx = nextFx;
         item.nextFy = nextFy;
         const appliedDx = curBaseDx + (nextFx - (item.origFx || 0));
@@ -2545,24 +2723,30 @@ function onPointerMove(e) {
 
     if (p.inFreezeMode) {
       if ((p.clickedSegCount || 1) > 1) {
-        const rawH = Math.max(11, p.origH + dyPt);
-        let targetH = rawH;
-        if (isGridSnapActive()) {
-          const snappedBottom = snapYToGrid(p.origTop + rawH);
-          targetH = snapHeightToGrid(snappedBottom - p.origTop, 11);
-        }
-        const deltaH = clamp(targetH - p.origH, -22, 44);
+        const curRenderedH = getCurrentRenderedStretchH(p.origH, p.origSlotH, p.origLeading, p.estLines, p.page);
+        const { deltaH, clampedBottom, hitKind } = clampStretchDeltaH(
+          dyPt, isGridSnapActive(), 44, p.origTop, curRenderedH, p.page, p.colNum, p.bid
+        );
+        p.stretchClampedBottom = clampedBottom;
+        p.stretchClampedKind = hitKind;
         const gaps = Math.max(1, (p.estLines || 2) - 1);
         const nextLeading = Number(clamp((p.origLeading || 0) + (deltaH / gaps), -3.5, 12.0).toFixed(3));
         const effDeltaH = Number(((nextLeading - (p.origLeading || 0)) * gaps).toFixed(1));
-        const visualH = Math.max(11, Number((p.origH + effDeltaH).toFixed(1)));
+        const visualH = Math.max(11, Number((curRenderedH + effDeltaH).toFixed(1)));
         p.boxEl.style.height = `${visualH}pt`;
         p.textStylePatch = buildMultiSegStretchPatch(p.bid, p.clickedSegIdx || 0, p.clickedSegCount, p.origH, nextLeading);
         p.textStretchChanged = Math.abs(nextLeading - (p.origLeading || 0)) > 0.005;
         p.nextStretchDeltaH = effDeltaH;
         p.nextLeading = nextLeading;
         if (badge) {
-          badge.textContent = `${p.bid} (Bag.${(p.clickedSegIdx || 0) + 1}) • 🔓 Regang ${effDeltaH >= 0 ? "+" : ""}${effDeltaH}pt (Leading ${nextLeading >= 0 ? "+" : ""}${nextLeading.toFixed(2)}pt)`;
+          const segTag = ` (Bag.${(p.clickedSegIdx || 0) + 1})`;
+          if (clampedBottom && Math.abs(effDeltaH) < 0.05) {
+            badge.textContent = `${p.bid}${segTag} • ⛔ Batas bawah ${hitKind === "object" ? "objek" : "halaman"} tercapai`;
+          } else if (clampedBottom) {
+            badge.textContent = `${p.bid}${segTag} • 🔓 Regang +${effDeltaH}pt (batas bawah)`;
+          } else {
+            badge.textContent = `${p.bid}${segTag} • 🔓 Regang ${effDeltaH >= 0 ? "+" : ""}${effDeltaH}pt (Leading ${nextLeading >= 0 ? "+" : ""}${nextLeading.toFixed(2)}pt)`;
+          }
         }
         return;
       }
@@ -2574,6 +2758,7 @@ function onPointerMove(e) {
       let nextFx = p.origFx || 0;
       let nextFy = p.origFy || 0;
       let nextFreezeW = p.origFreezeW > 1 ? p.origFreezeW : p.origW;
+      p.stretchClampedBottom = false;
 
       if (p.dir.includes("e")) {
         newW = clamp(p.origW + dxPt, 90, PAGE_SPAN_WIDTH_PT);
@@ -2587,12 +2772,24 @@ function onPointerMove(e) {
       }
 
       if (p.dir.includes("s")) {
-        const rawH = Math.max(11, p.origH + dyPt);
-        if (isGridSnapActive()) {
-          const snappedBottom = snapYToGrid(p.origTop + rawH);
-          newH = snapHeightToGrid(snappedBottom - p.origTop, 11);
+        if (dyPt < 0) {
+          const rawH = Math.max(11, p.origH + dyPt);
+          if (isGridSnapActive()) {
+            const snappedBottom = snapYToGrid(p.origTop + rawH);
+            newH = snapHeightToGrid(snappedBottom - p.origTop, 11);
+          } else {
+            newH = rawH;
+          }
+          p.stretchClampedBottom = false;
         } else {
-          newH = rawH;
+          const curRenderedH = getCurrentRenderedStretchH(p.origH, p.origSlotH, p.origLeading, p.estLines, p.page);
+          const effTop = p.origTop + (Number(p.origFy || 0) - Number(p.serverFy || 0));
+          const { deltaH: clampedDH, clampedBottom, hitKind } = clampStretchDeltaH(
+            dyPt, isGridSnapActive(), 440, effTop, curRenderedH, p.page, p.colNum, p.bid
+          );
+          newH = Math.max(11, Number((p.origH + Math.max(0, clampedDH)).toFixed(1)));
+          p.stretchClampedBottom = clampedBottom;
+          p.stretchClampedKind = hitKind;
         }
       } else if (p.dir.includes("n")) {
         const origBottom = p.origTop + p.origH;
@@ -2605,7 +2802,15 @@ function onPointerMove(e) {
         }
         const shiftY = p.origH - newH;
         newTop = p.origTop + shiftY;
-        nextFy = Number(clamp((p.origFy || 0) + shiftY, -800, 800).toFixed(1));
+        const draftKepala = S.draft?.header_naik?.[p.page];
+        const barisKepala = draftKepala !== undefined ? Number(draftKepala) : (Number(S.headerNaikMap?.[p.page]) || 0);
+        const topLimit = getPageHeaderBaseTop(p.page) + (barisKepala * GRID_STEP_PT);
+        if (newTop < topLimit) {
+          newTop = Number(topLimit.toFixed(1));
+          newH = Math.max(11, Number((origBottom - newTop).toFixed(1)));
+        }
+        const clampedShiftY = p.origH - newH;
+        nextFy = Number(clamp((p.origFy || 0) + clampedShiftY, -800, 800).toFixed(1));
       }
 
       p.boxEl.style.left = `${newLeft.toFixed(1)}pt`;
@@ -2616,7 +2821,7 @@ function onPointerMove(e) {
       const deltaH = newH - p.origH;
       const nextLeading = Number(clamp((p.origLeading || 0) + (deltaH / Math.max(1, (p.estLines || 1) - 1)), -3.5, 12.0).toFixed(3));
       let nextTrack = p.origTracking || 0;
-      if ((p.estLines || 1) === 1 || Math.abs(deltaH) > 5.5) {
+      if ((p.estLines || 1) === 1 || ((p.dir.includes("e") || p.dir.includes("w")) && Math.abs(deltaH) > 5.5)) {
         nextTrack = Number(clamp((p.origTracking || 0) + clamp(deltaH / 160, -0.4, 0.4), -0.4, 0.4).toFixed(3));
       }
 
@@ -2632,7 +2837,13 @@ function onPointerMove(e) {
       if (p.origSlotH > 1) patch.freeze_slot_h = p.origSlotH;
       p.textStylePatch = patch;
       if (badge) {
-        badge.textContent = `${p.bid} • 🔓 Resize ${newW.toFixed(0)}×${newH.toFixed(0)}pt`;
+        if (p.stretchClampedBottom && Math.abs(deltaH) < 0.05) {
+          badge.textContent = `${p.bid} • ⛔ Batas bawah ${p.stretchClampedKind === "object" ? "objek" : "halaman"} tercapai`;
+        } else if (p.stretchClampedBottom) {
+          badge.textContent = `${p.bid} • 🔓 Resize ${newW.toFixed(0)}×${newH.toFixed(0)}pt (batas bawah)`;
+        } else {
+          badge.textContent = `${p.bid} • 🔓 Resize ${newW.toFixed(0)}×${newH.toFixed(0)}pt`;
+        }
       }
       return;
     }
@@ -2793,6 +3004,11 @@ function onPointerUp() {
             if (p.boxEl) p.boxEl.style.height = `${p.origH.toFixed(1)}pt`;
             rebuildAllOverlays();
             setSelection([p.bid], p.bid, p.page, false);
+            if (p.stretchClampedBottom) {
+              showToast(p.stretchClampedKind === "object"
+                ? `⛔ Paragraf ${p.bid} sudah menyentuh objek di bawahnya — tidak dapat diregangkan ke bawah.`
+                : `⛔ Paragraf ${p.bid} sudah menyentuh batas bawah halaman (footer) — tidak dapat diregangkan ke bawah. Tarik ke atas, gunakan gagang atas (n), atau turunkan Margin Bawah Kolom (-11/-22pt).`);
+            }
             return;
           }
           if (!S._freezeUnlockedIds) S._freezeUnlockedIds = {};
@@ -2820,7 +3036,8 @@ function onPointerUp() {
           scheduleAutoSave();
           const dH = p.nextStretchDeltaH ?? 0;
           const segLabel = isMultiSeg ? ` (Bag.${(p.clickedSegIdx || 0) + 1})` : "";
-          showToast(`🔓 Paragraf ${p.bid}${segLabel} diregangkan ${dH >= 0 ? "+" : ""}${dH}pt (Leading ${nextLeading >= 0 ? "+" : ""}${nextLeading.toFixed(2)}pt; blok terkunci tetap)`);
+          const clampNote = p.stretchClampedBottom ? "; ditahan di batas bawah" : "";
+          showToast(`🔓 Paragraf ${p.bid}${segLabel} diregangkan ${dH >= 0 ? "+" : ""}${dH}pt (Leading ${nextLeading >= 0 ? "+" : ""}${nextLeading.toFixed(2)}pt${clampNote}; blok terkunci tetap)`);
           return;
         }
         if (!S._freezeUnlockedIds) S._freezeUnlockedIds = {};
@@ -2994,12 +3211,13 @@ function onPointerUp() {
         recordEditDraft(p.bid, { style: patch });
         selectBlockById(p.bid, p.page, false);
         refreshDraftUi();
+        const clampNote = p.stretchClampedBottom ? "; ditahan di batas bawah" : "";
         if ((p.clickedSegCount || 1) > 1) {
           const dH = p.nextStretchDeltaH ?? 0;
           const nextLeading = Number((p.nextLeading ?? p.origLeading ?? 0).toFixed(2));
-          showToast(`🔓 Paragraf ${p.bid} (Bag.${(p.clickedSegIdx || 0) + 1}) diregangkan ${dH >= 0 ? "+" : ""}${dH}pt (Leading ${nextLeading >= 0 ? "+" : ""}${nextLeading.toFixed(2)}pt; blok terkunci tetap)`);
+          showToast(`🔓 Paragraf ${p.bid} (Bag.${(p.clickedSegIdx || 0) + 1}) diregangkan ${dH >= 0 ? "+" : ""}${dH}pt (Leading ${nextLeading >= 0 ? "+" : ""}${nextLeading.toFixed(2)}pt${clampNote}; blok terkunci tetap)`);
         } else {
-          showToast(`🔓 Ukuran teks ${p.bid} diperbarui (blok terkunci lain tetap) — merender otomatis...`);
+          showToast(`🔓 Ukuran teks ${p.bid} diperbarui (blok terkunci lain tetap${clampNote}) — merender otomatis...`);
         }
         scheduleAutoSave();
       } else {
@@ -3008,6 +3226,11 @@ function onPointerUp() {
         p.boxEl.style.width = `${p.origW}pt`;
         p.boxEl.style.height = `${p.origH}pt`;
         rebuildAllOverlays();
+        if (p.stretchClampedBottom) {
+          showToast(p.stretchClampedKind === "object"
+            ? `⛔ Paragraf ${p.bid} sudah menyentuh objek di bawahnya — tidak dapat diregangkan ke bawah.`
+            : `⛔ Paragraf ${p.bid} sudah menyentuh batas bawah halaman (footer) — tidak dapat diregangkan ke bawah. Tarik ke atas, gunakan gagang atas (n), atau turunkan Margin Bawah Kolom (-11/-22pt).`);
+        }
       }
       return;
     }
@@ -3484,7 +3707,11 @@ function applyLocalFrozenSplit(bid, ratio, splitEntry = {}) {
     keep_with_next: false,
     no_indent: true,
     frozen: true,
-    unlocked_in_freeze: false
+    unlocked_in_freeze: false,
+    freeze_slot_h: 0,
+    leading: 0,
+    seg_leadings: {},
+    seg_slot_hs: {}
   });
 
   const [leftText, rightText] = splitTextLocalByRatio(effBlk?.text || rawBlk.text || "", ratio);
@@ -3498,7 +3725,11 @@ function applyLocalFrozenSplit(bid, ratio, splitEntry = {}) {
     frozen: true,
     unlocked_in_freeze: false,
     freeze_x: curFx,
-    freeze_y: curFy
+    freeze_y: curFy,
+    freeze_slot_h: 0,
+    leading: 0,
+    seg_leadings: {},
+    seg_slot_hs: {}
   });
   S._localSplitStyles[newId] = Object.assign({}, serverSt, {
     spacing_above: 0,
@@ -3509,8 +3740,17 @@ function applyLocalFrozenSplit(bid, ratio, splitEntry = {}) {
     frozen: true,
     unlocked_in_freeze: false,
     freeze_x: curFx,
-    freeze_y: curFy
+    freeze_y: curFy,
+    freeze_slot_h: 0,
+    leading: 0,
+    seg_leadings: {},
+    seg_slot_hs: {}
   });
+  if (S.draft?.edits?.[bid]?.style) {
+    ["freeze_slot_h", "leading", "seg_leadings", "seg_slot_hs"].forEach(k => {
+      delete S.draft.edits[bid].style[k];
+    });
+  }
   S._localSplitNewIds[newId] = bid;
   if (S._freezeUnlockedIds) {
     delete S._freezeUnlockedIds[bid];
@@ -3605,9 +3845,9 @@ function applyLocalFrozenSplit(bid, ratio, splitEntry = {}) {
           rightSegs.push(mkSeg(s, newId, rightSegs.length, sy, sh));
         } else {
           const off = Number(cutOffset ?? (sh * ratio));
-          if (off <= 0.5 && i > 0) {
+          if (off <= 3.0 && i > 0) {
             rightSegs.push(mkSeg(s, newId, rightSegs.length, sy, sh));
-          } else if (off >= sh - 0.5 && i < srcSegs.length - 1) {
+          } else if (off >= sh - 3.0 && i < srcSegs.length - 1) {
             leftSegs.push(mkSeg(s, bid, leftSegs.length, sy, sh));
           } else {
             const h1 = Number(Math.max(1, Math.min(sh - 1, off)).toFixed(2));
