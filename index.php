@@ -167,6 +167,9 @@ $masuk = !empty($_SESSION['masuk']);
                 <option value="-11">-11 pt (-1 Baris)</option>
               </select>
             </label>
+            <label id="wrap-prop-no-indent" class="check-label">
+              <input type="checkbox" id="prop-no-indent"> Hapus Indentasi Baris Pertama (Rata Kiri)
+            </label>
           </div>
 
           <div id="grup-prop-halaman" class="prop-group">
@@ -314,6 +317,6 @@ $masuk = !empty($_SESSION['masuk']);
 </div>
 
 <div id="toast-container"></div>
-<script src="app.js?v=61"></script>
+<script src="app.js?v=63"></script>
 </body>
 </html>

@@ -1731,6 +1731,14 @@ function setSelection(ids, primaryId = null, pageHint = null, shouldScroll = fal
     if (grpObj) grpObj.hidden = true;
     if (grpPar) grpPar.hidden = false;
     ensureParagraphFlowControls();
+    const noIndentEl = document.getElementById("prop-no-indent");
+    const wrapNoIndent = document.getElementById("wrap-prop-no-indent");
+    const isParagraphBlock = blk.jenis === "paragraph";
+    if (wrapNoIndent) wrapNoIndent.hidden = !isParagraphBlock;
+    if (noIndentEl) {
+      noIndentEl.checked = Boolean(blk.style?.no_indent);
+      noIndentEl.disabled = !isParagraphBlock;
+    }
     document.getElementById("prop-break-before").value = blk.style?.break_before || "none";
     const spAtas = Math.round(Number(blk.style?.spacing_above || 0));
     ensureSelectOption(document.getElementById("prop-spasi-atas"), String(spAtas), `${spAtas} pt (${Math.round(spAtas / 11)} Baris)`);
@@ -4059,6 +4067,52 @@ function normalizeMetaNewlines(text) {
   return String(text ?? "").replace(/\r\n?/g, "\n");
 }
 
+function capitalizeKeywordSub(sub, wajibKapital) {
+  if (!sub) return "";
+  const m = sub.match(/^([(\["'‘“]*)(.*?)([)\],.;:"'”’!?]*)$/);
+  const awal = m ? m[1] : "";
+  const inti = m ? m[2] : sub;
+  const akhir = m ? m[3] : "";
+  if (!inti) return sub;
+  const letters = Array.from(inti).filter(ch => /\p{L}/u.test(ch));
+  if (letters.length === 0) return sub;
+  if (letters.length >= 2 && letters.every(ch => ch === ch.toUpperCase() && ch !== ch.toLowerCase())) {
+    return awal + inti + akhir;
+  }
+  const chars = Array.from(inti);
+  if (chars.slice(1).some(ch => ch === ch.toUpperCase() && ch !== ch.toLowerCase())) {
+    return awal + inti + akhir;
+  }
+  if (wajibKapital) {
+    return awal + chars[0].toUpperCase() + chars.slice(1).join("").toLowerCase() + akhir;
+  }
+  return awal + inti.toLowerCase() + akhir;
+}
+
+function sentenceCaseKeyword(kw) {
+  const t = String(kw || "").trim().replace(/\s+/g, " ");
+  if (!t) return "";
+  const words = t.split(" ");
+  return words.map((token, i) => {
+    const parts = token.split(/([\-–/])/);
+    let curSub = 0;
+    return parts.map((p, idx) => {
+      if (idx % 2 === 1 || !p) return p;
+      const wajibSub = (i === 0 && curSub === 0);
+      curSub++;
+      return capitalizeKeywordSub(p, wajibSub);
+    }).join("");
+  }).join(" ");
+}
+
+function formatKeywordsSentenceCase(rawText, sep = "\n") {
+  return normalizeMetaNewlines(rawText)
+    .split(/[;\n]+/)
+    .map(s => sentenceCaseKeyword(s))
+    .filter(Boolean)
+    .join(sep);
+}
+
 function formatMetaFieldForModal(metaKey, rawText) {
   const norm = normalizeMetaNewlines(rawText);
   if (metaKey === "kata_kunci") {
@@ -4102,7 +4156,10 @@ function saveMetadataModalToDraft(e) {
       ? el.dataset.initialValue
       : formatMetaFieldForModal(metaKey, getEffectiveBlock(bid)?.text || "");
     if (val !== initVal) {
-      recordEditDraft(bid, { text: normalizeMetaNewlines(val) });
+      const nextText = metaKey === "kata_kunci"
+        ? formatKeywordsSentenceCase(val, "\n")
+        : normalizeMetaNewlines(val);
+      recordEditDraft(bid, { text: nextText });
       changed++;
     }
   });
@@ -4398,7 +4455,12 @@ function bindToolbarAndInspector() {
     if (!bid) return;
     if (!guardFreezeInspectorEdit(bid)) return;
     const blk = getEffectiveBlock(bid);
-    const val = normalizeMetaNewlines(document.getElementById("prop-teks")?.value ?? "");
+    const area = document.getElementById("prop-teks");
+    let val = normalizeMetaNewlines(area?.value ?? "");
+    if (bid === "m-kata-kunci") {
+      val = formatKeywordsSentenceCase(val, "\n");
+      if (area) area.value = val;
+    }
     const curText = normalizeMetaNewlines(blk?.text ?? "");
     if (val !== curText) {
       if (window.EditorState.freezeLayout && blk?.jenis !== "meta") {
@@ -4513,6 +4575,19 @@ function bindToolbarAndInspector() {
       recordEditDraft(bid, { style: { spacing_above: parseFloat(e.target.value) || 0 } });
       scheduleAutoSave();
     }
+  });
+  on("prop-no-indent", "change", e => {
+    const bid = window.EditorState.selectedId;
+    if (!bid) return;
+    const blk = getEffectiveBlock(bid);
+    if (!blk || blk.jenis !== "paragraph") return;
+    const nextNoIndent = Boolean(e.target.checked);
+    recordEditDraft(bid, { style: { no_indent: nextNoIndent } });
+    rebuildAllOverlays();
+    showToast(nextNoIndent
+      ? `◧ Indentasi ${bid} dihapus di Draft Lokal`
+      : `⇥ Indentasi ${bid} dikembalikan di Draft Lokal`);
+    scheduleAutoSave();
   });
   on("prop-kepala-turun", "input", e => {
     const v = parseInt(e.target.value, 10) || 0;
