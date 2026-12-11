@@ -896,6 +896,91 @@ function estimateParagraphLinesForBlock(bid, fallbackH, origLeading = 0, serverL
   return estimateParagraphLines(fallbackH, origLeading, 0);
 }
 
+function sortSegmentsFlow(segs) {
+  return (segs || []).slice().sort((a, b) =>
+    (Number(a.page) - Number(b.page)) ||
+    (Number(a.column || 1) - Number(b.column || 1)) ||
+    (Number(a.y) - Number(b.y))
+  );
+}
+
+function getBlockSegmentsSorted(bid, reconstructedList = null) {
+  const src = reconstructedList || getReconstructedSegments();
+  return sortSegmentsFlow((src || []).filter(s => s && s.id === bid));
+}
+
+function getSegMapVal(mapObj, idx, fallback = undefined) {
+  if (!mapObj || typeof mapObj !== "object") return fallback;
+  const k = String(idx);
+  if (Object.prototype.hasOwnProperty.call(mapObj, k) && mapObj[k] != null) return mapObj[k];
+  if (Object.prototype.hasOwnProperty.call(mapObj, idx) && mapObj[idx] != null) return mapObj[idx];
+  return fallback;
+}
+
+function computeSegmentSlotH(rawSegH, srvSegLead = 0, existingSlotH = 0) {
+  if (Number(existingSlotH) > 1) return Number(Number(existingSlotH).toFixed(1));
+  const h = Number(rawSegH) || 0;
+  if (h <= 1) return 0;
+  if (Math.abs(Number(srvSegLead) || 0) > 0.005) {
+    const nLines = estimateParagraphLines(h, srvSegLead, 0);
+    return Number((nLines * GRID_STEP_PT).toFixed(1));
+  }
+  return Number(h.toFixed(1));
+}
+
+function getSegmentStretchMeta(bid, segIdx, segCount, fallbackSegH = 0) {
+  const S = window.EditorState;
+  const rawBlk = (S.blocks || []).find(b => b.id === bid);
+  const effBlk = getEffectiveBlock(bid);
+  if (segCount <= 1) {
+    const srvLead = Number(rawBlk?.style?.leading || 0);
+    const effLead = Number(effBlk?.style?.leading || 0);
+    const slotH = getFreezeSlotHeight(bid, fallbackSegH);
+    const estLines = estimateParagraphLinesForBlock(bid, fallbackSegH, effLead, srvLead);
+    return { segIdx: 0, segCount: 1, srvLead, effLead, slotH, estLines };
+  }
+  const srvLead = Number(getSegMapVal(rawBlk?.style?.seg_leadings, segIdx, rawBlk?.style?.leading || 0) || 0);
+  const effLead = Number(getSegMapVal(effBlk?.style?.seg_leadings, segIdx, effBlk?.style?.leading || 0) || 0);
+  const srvSlot = getSegMapVal(effBlk?.style?.seg_slot_hs, segIdx, null) ?? getSegMapVal(rawBlk?.style?.seg_slot_hs, segIdx, 0);
+  const rawSegs = sortSegmentsFlow((S.layoutSegments || []).filter(s => s && s.id === bid));
+  const rawSeg = rawSegs[segIdx] || null;
+  const rawSegH = rawSeg && Number(rawSeg.height) > 1 ? Number(rawSeg.height) : Number(fallbackSegH || 0);
+  const slotH = computeSegmentSlotH(rawSegH, srvLead, srvSlot);
+  const estLines = slotH > 1
+    ? estimateParagraphLines(slotH, 0, slotH)
+    : estimateParagraphLines(rawSegH || fallbackSegH, effLead, 0);
+  return { segIdx, segCount, srvLead, effLead, slotH, estLines };
+}
+
+function buildMultiSegStretchPatch(bid, segIdx, segCount, origSegH, nextLeading) {
+  const effBlk = getEffectiveBlock(bid);
+  const segSorted = getBlockSegmentsSorted(bid);
+  const totalSegs = Math.max(segCount || 1, segSorted.length);
+  const nextSegLeadings = Object.assign({}, effBlk?.style?.seg_leadings || {});
+  const nextSegSlotHs = Object.assign({}, effBlk?.style?.seg_slot_hs || {});
+  for (let i = 0; i < totalSegs; i++) {
+    const k = String(i);
+    const segH = segSorted[i] ? Number(segSorted[i].height) : (i === segIdx ? origSegH : 0);
+    const meta = getSegmentStretchMeta(bid, i, totalSegs, segH);
+    if (i === segIdx) {
+      nextSegLeadings[k] = nextLeading;
+    } else if (nextSegLeadings[k] === undefined) {
+      nextSegLeadings[k] = Number((meta.effLead || 0).toFixed(3));
+    }
+    if (nextSegSlotHs[k] === undefined && meta.slotH > 1) {
+      nextSegSlotHs[k] = meta.slotH;
+    }
+  }
+  return {
+    frozen: false,
+    unlocked_in_freeze: true,
+    freeze_x: 0,
+    freeze_y: 0,
+    seg_leadings: nextSegLeadings,
+    seg_slot_hs: nextSegSlotHs
+  };
+}
+
 function guardFreezeInspectorEdit(bid) {
   const S = window.EditorState;
   if (S.freezeLayout && isBlockFrozenLocked(bid)) {
@@ -1019,11 +1104,21 @@ function buildInteractiveOverlay(pageEl, pageNum) {
 
   const allReconstructed = getReconstructedSegments();
   const segments = allReconstructed.filter(seg => Number(seg.page) === Number(pageNum));
-  const allSegCountById = {};
-  allReconstructed.forEach(s => { allSegCountById[s.id] = (allSegCountById[s.id] || 0) + 1; });
+  const segsById = {};
+  allReconstructed.forEach(s => {
+    if (!segsById[s.id]) segsById[s.id] = [];
+    segsById[s.id].push(s);
+  });
+  const segIndexMap = new Map();
+  Object.values(segsById).forEach(arr => {
+    sortSegmentsFlow(arr).forEach((s, idx) => {
+      segIndexMap.set(s, { idx, count: arr.length });
+    });
+  });
 
   segments.forEach(seg => {
     const blk = getEffectiveBlock(seg.id);
+    const segPos = segIndexMap.get(seg) || { idx: 0, count: 1 };
     const box = document.createElement("div");
     const isSel = isBlockSelected(seg.id);
     const isMulti = isSel && Array.isArray(S.selectedIds) && S.selectedIds.length > 1;
@@ -1041,6 +1136,8 @@ function buildInteractiveOverlay(pageEl, pageNum) {
     box.dataset.kind = seg.type;
     box.dataset.page = String(pageNum);
     box.dataset.column = String(seg.column);
+    box.dataset.segIndex = String(segPos.idx);
+    box.dataset.segCount = String(segPos.count);
     if (seg.nomor != null) box.dataset.nomor = String(seg.nomor);
     const rawBlk = S.blocks.find(b => b.id === seg.id);
     const serverAbove = Number(rawBlk?.style?.spacing_above || 0);
@@ -1066,21 +1163,27 @@ function buildInteractiveOverlay(pageEl, pageNum) {
         box.classList.add("frozen-box");
       }
     }
-    const serverLeading = Number(rawBlk?.style?.leading || 0);
-    const effLeading = Number(blk?.style?.leading || 0);
+    const serverLeading = segPos.count > 1
+      ? Number(getSegMapVal(rawBlk?.style?.seg_leadings, segPos.idx, rawBlk?.style?.leading || 0) || 0)
+      : Number(rawBlk?.style?.leading || 0);
+    const effLeading = segPos.count > 1
+      ? Number(getSegMapVal(blk?.style?.seg_leadings, segPos.idx, blk?.style?.leading || 0) || 0)
+      : Number(blk?.style?.leading || 0);
     const transformCss = (Math.abs(dxDraft) > 0.05 || Math.abs(dyDraft) > 0.05)
       ? `transform:translate(${dxDraft}pt, ${dyDraft}pt);`
       : "";
     let boxH = seg.height;
     if (Math.abs(effLeading - serverLeading) > 0.005 && isParagraphStretchKind(seg.type)) {
-      const estLines = estimateParagraphLinesForBlock(seg.id, seg.height, effLeading, serverLeading);
+      const estLines = segPos.count > 1
+        ? getSegmentStretchMeta(seg.id, segPos.idx, segPos.count, seg.height).estLines
+        : estimateParagraphLinesForBlock(seg.id, seg.height, effLeading, serverLeading);
       boxH = Math.max(11, Number((seg.height + (effLeading - serverLeading) * Math.max(1, estLines - 1)).toFixed(1)));
     }
     box.style.cssText = `left:${seg.x}pt;top:${seg.y}pt;width:${seg.width}pt;height:${boxH}pt;${transformCss}`;
 
     const badge = document.createElement("div");
     badge.className = "wasm-box-badge";
-    const multiInfo = (allSegCountById[seg.id] || 1) > 1 ? " ⇄" : "";
+    const multiInfo = segPos.count > 1 ? ` ⇄${segPos.idx + 1}/${segPos.count}` : "";
     const brkInfo = blk?.style?.break_before === "column" ? " ✂col" : (blk?.style?.break_before === "page" ? " ✂hal" : "");
     const cropInfo = S.draft.crops[seg.id] ? " ✂crop" : "";
     const leadInfo = (Math.abs(effLeading) > 0.01 && isParagraphStretchKind(seg.type))
@@ -1748,10 +1851,34 @@ function onBoxPointerDown(e, boxEl) {
   const serverSpacingAbove = Number(rawBlk?.style?.spacing_above || 0);
   const origSpacingAbove = Number(effBlk?.style?.spacing_above || 0);
   const origH = Math.max(11, parseFloat(boxEl.style.height) || 11);
-  const origLeading = Number(effBlk?.style?.leading || 0);
-  const serverLeading = Number(rawBlk?.style?.leading || 0);
-  const origSlotH = useFreezeMode ? getFreezeSlotHeight(bid, origH) : 0;
-  const estLines = estimateParagraphLinesForBlock(bid, origH, origLeading, serverLeading);
+  const segSorted = getBlockSegmentsSorted(bid);
+  const segCountAttr = parseInt(boxEl.dataset.segCount ?? "0", 10);
+  const clickedSegCount = Math.max(1, segCountAttr || segSorted.length);
+  let clickedSegIdx = parseInt(boxEl.dataset.segIndex ?? "-1", 10);
+  if (clickedSegIdx < 0) {
+    const oL = parseFloat(boxEl.style.left) || 0;
+    const oT = parseFloat(boxEl.style.top) || 0;
+    const foundIdx = segSorted.findIndex(s =>
+      Number(s.page) === Number(page) &&
+      Math.abs((Number(s.x) || 0) - oL) < 2 &&
+      Math.abs((Number(s.y) || 0) - oT) < 2
+    );
+    clickedSegIdx = foundIdx >= 0 ? foundIdx : 0;
+  }
+  const segMeta = useFreezeMode
+    ? getSegmentStretchMeta(bid, clickedSegIdx, clickedSegCount, origH)
+    : {
+        segIdx: clickedSegIdx,
+        segCount: clickedSegCount,
+        srvLead: Number(rawBlk?.style?.leading || 0),
+        effLead: Number(effBlk?.style?.leading || 0),
+        slotH: 0,
+        estLines: estimateParagraphLinesForBlock(bid, origH, Number(effBlk?.style?.leading || 0), Number(rawBlk?.style?.leading || 0))
+      };
+  const origLeading = segMeta.effLead;
+  const serverLeading = segMeta.srvLead;
+  const origSlotH = useFreezeMode ? segMeta.slotH : 0;
+  const estLines = segMeta.estLines;
 
   S.pointer = {
     mode: "drag-block",
@@ -1785,6 +1912,8 @@ function onBoxPointerDown(e, boxEl) {
     serverLeading,
     origSlotH,
     estLines,
+    clickedSegIdx: segMeta.segIdx,
+    clickedSegCount: segMeta.segCount,
     smartStretchApplied: false,
     nextLeading: origLeading,
     nextStretchDeltaH: 0,
@@ -1840,15 +1969,35 @@ function onBoxHandleDown(e, boxEl, dir) {
       origSlotH: freezeCtx ? getFreezeSlotHeight(bid, origH) : 0
     };
   } else {
-    if (freezeCtx) {
-      const rawSegsForBid = (S.layoutSegments || []).filter(s => s && s.id === bid);
-      if (rawSegsForBid.length > 1 && getFreezeSlotHeight(bid, 0) <= 1) {
-        showToast(`🔒 Paragraf ${bid} melintasi beberapa kolom/halaman. Potong (Cut Mode) terlebih dahulu sebelum mengubah ukuran di Mode Freeze.`);
-        return;
-      }
+    const segSorted = getBlockSegmentsSorted(bid);
+    const segIdxRaw = parseInt(boxEl.dataset.segIndex ?? "-1", 10);
+    const segCount = Math.max(1, parseInt(boxEl.dataset.segCount ?? "0", 10) || segSorted.length);
+    let segIdx = segIdxRaw >= 0 ? segIdxRaw : segSorted.findIndex(s =>
+      Number(s.page) === Number(page) &&
+      Math.abs((Number(s.x) || 0) - origLeft) < 2 &&
+      Math.abs((Number(s.y) || 0) - origTop) < 2
+    );
+    if (segIdx < 0) segIdx = 0;
+    const rawSegsForBid = (S.layoutSegments || []).filter(s => s && s.id === bid);
+    const effectiveMulti = Math.max(segCount, rawSegsForBid.length);
+    if (freezeCtx && effectiveMulti > 1 && getFreezeSlotHeight(bid, 0) <= 1 && dir !== "s") {
+      showToast(`🔒 Paragraf ${bid} melintasi beberapa kolom/halaman. Gunakan tarik vertikal/gagang bawah untuk regang segmen, atau Cut Mode untuk ubah lebar.`);
+      return;
     }
-    const origLeadingVal = Number(blk?.style?.leading || 0);
-    const serverLeadingVal = Number(rawBlk?.style?.leading || 0);
+    const segMeta = freezeCtx
+      ? getSegmentStretchMeta(bid, segIdx, effectiveMulti, origH)
+      : {
+          segIdx,
+          segCount: effectiveMulti,
+          srvLead: Number(rawBlk?.style?.leading || 0),
+          effLead: Number(blk?.style?.leading || 0),
+          slotH: 0,
+          estLines: estimateParagraphLinesForBlock(bid, origH, Number(blk?.style?.leading || 0), Number(rawBlk?.style?.leading || 0))
+        };
+    if (freezeCtx && effectiveMulti > 1 && dir === "s" && (segMeta.estLines || 1) < 2) {
+      showToast("⚠️ Segmen 1 baris tidak dapat diregangkan leading-nya.");
+      return;
+    }
     window.EditorState.pointer = {
       mode: "resize-text",
       startX: e.clientX,
@@ -1870,10 +2019,13 @@ function onBoxHandleDown(e, boxEl, dir) {
       inFreezeMode: freezeCtx,
       origFx: Number(blk?.style?.freeze_x || 0),
       origFy: Number(blk?.style?.freeze_y || 0),
-      origLeading: origLeadingVal,
+      origLeading: segMeta.effLead,
+      serverLeading: segMeta.srvLead,
       origFreezeW: Number(blk?.style?.freeze_w || 0),
-      origSlotH: freezeCtx ? getFreezeSlotHeight(bid, origH) : 0,
-      estLines: estimateParagraphLinesForBlock(bid, origH, origLeadingVal, serverLeadingVal)
+      origSlotH: freezeCtx ? segMeta.slotH : 0,
+      estLines: segMeta.estLines,
+      clickedSegIdx: segMeta.segIdx,
+      clickedSegCount: segMeta.segCount
     };
   }
 }
@@ -2071,8 +2223,10 @@ function onPointerMove(e) {
             baseDy: 0
           }];
 
+      const singleTarget = (Array.isArray(p.dragIds) && p.dragIds.length === 1) || items.length === 1;
+      const clickedItem = items.find(it => it.el === p.boxEl) || items[0];
       const isSmartStretch = (
-        items.length === 1 &&
+        singleTarget &&
         !e.altKey &&
         isParagraphStretchKind(p.kind) &&
         (p.origSlotH > 1) &&
@@ -2092,7 +2246,7 @@ function onPointerMove(e) {
         p.nextLeading = nextLeading;
         p.nextStretchDeltaH = effDeltaH;
 
-        const item = items[0];
+        const item = clickedItem;
         item.el.classList?.add("dragging");
         item.el.classList?.remove("frozen-box");
         item.el.classList?.add("unfrozen-active");
@@ -2108,14 +2262,15 @@ function onPointerMove(e) {
         item.el.style.height = `${Math.max(11, p.origH + effDeltaH).toFixed(1)}pt`;
         const badge = item.el.querySelector?.(".wasm-box-badge");
         if (badge) {
-          badge.textContent = `${item.bid} • 🔓 Regang ${effDeltaH >= 0 ? "+" : ""}${effDeltaH}pt (Leading ${nextLeading >= 0 ? "+" : ""}${nextLeading.toFixed(2)}pt)`;
+          const segTag = (p.clickedSegCount || 1) > 1 ? ` (Bag.${(p.clickedSegIdx || 0) + 1})` : "";
+          badge.textContent = `${item.bid}${segTag} • 🔓 Regang ${effDeltaH >= 0 ? "+" : ""}${effDeltaH}pt (Leading ${nextLeading >= 0 ? "+" : ""}${nextLeading.toFixed(2)}pt)`;
         }
         return;
       }
 
-      if (p.smartStretchApplied && items[0]?.el) {
+      if (p.smartStretchApplied && clickedItem?.el) {
         p.smartStretchApplied = false;
-        items[0].el.style.height = `${p.origH.toFixed(1)}pt`;
+        clickedItem.el.style.height = `${p.origH.toFixed(1)}pt`;
       }
 
       items.forEach(item => {
@@ -2389,6 +2544,29 @@ function onPointerMove(e) {
     const badge = p.boxEl.querySelector(".wasm-box-badge");
 
     if (p.inFreezeMode) {
+      if ((p.clickedSegCount || 1) > 1) {
+        const rawH = Math.max(11, p.origH + dyPt);
+        let targetH = rawH;
+        if (isGridSnapActive()) {
+          const snappedBottom = snapYToGrid(p.origTop + rawH);
+          targetH = snapHeightToGrid(snappedBottom - p.origTop, 11);
+        }
+        const deltaH = clamp(targetH - p.origH, -22, 44);
+        const gaps = Math.max(1, (p.estLines || 2) - 1);
+        const nextLeading = Number(clamp((p.origLeading || 0) + (deltaH / gaps), -3.5, 12.0).toFixed(3));
+        const effDeltaH = Number(((nextLeading - (p.origLeading || 0)) * gaps).toFixed(1));
+        const visualH = Math.max(11, Number((p.origH + effDeltaH).toFixed(1)));
+        p.boxEl.style.height = `${visualH}pt`;
+        p.textStylePatch = buildMultiSegStretchPatch(p.bid, p.clickedSegIdx || 0, p.clickedSegCount, p.origH, nextLeading);
+        p.textStretchChanged = Math.abs(nextLeading - (p.origLeading || 0)) > 0.005;
+        p.nextStretchDeltaH = effDeltaH;
+        p.nextLeading = nextLeading;
+        if (badge) {
+          badge.textContent = `${p.bid} (Bag.${(p.clickedSegIdx || 0) + 1}) • 🔓 Regang ${effDeltaH >= 0 ? "+" : ""}${effDeltaH}pt (Leading ${nextLeading >= 0 ? "+" : ""}${nextLeading.toFixed(2)}pt)`;
+        }
+        return;
+      }
+
       let newW = p.origW;
       let newH = p.origH;
       let newLeft = p.origLeft;
@@ -2619,22 +2797,30 @@ function onPointerUp() {
           }
           if (!S._freezeUnlockedIds) S._freezeUnlockedIds = {};
           S._freezeUnlockedIds[p.bid] = true;
-          const stretchPatch = {
-            frozen: false,
-            unlocked_in_freeze: true,
-            freeze_x: items[0].origFx || 0,
-            freeze_y: items[0].origFy || 0,
-            leading: nextLeading
-          };
-          const slotH = p.origSlotH > 1 ? p.origSlotH : getFreezeSlotHeight(p.bid, 0);
-          if (slotH > 1) stretchPatch.freeze_slot_h = slotH;
+          const isMultiSeg = (p.clickedSegCount || 1) > 1;
+          let stretchPatch;
+          if (isMultiSeg) {
+            stretchPatch = buildMultiSegStretchPatch(p.bid, p.clickedSegIdx || 0, p.clickedSegCount, p.origH, nextLeading);
+          } else {
+            const clickedItem = items.find(it => it.el === p.boxEl) || items[0];
+            stretchPatch = {
+              frozen: false,
+              unlocked_in_freeze: true,
+              freeze_x: clickedItem.origFx || 0,
+              freeze_y: clickedItem.origFy || 0,
+              leading: nextLeading
+            };
+            const slotH = p.origSlotH > 1 ? p.origSlotH : getFreezeSlotHeight(p.bid, 0);
+            if (slotH > 1) stretchPatch.freeze_slot_h = slotH;
+          }
           recordEditDraft(p.bid, { style: stretchPatch });
           rebuildAllOverlays();
           setSelection([p.bid], p.bid, p.page, false);
           refreshDraftUi();
           scheduleAutoSave();
           const dH = p.nextStretchDeltaH ?? 0;
-          showToast(`🔓 Paragraf ${p.bid} diregangkan ${dH >= 0 ? "+" : ""}${dH}pt (Leading ${nextLeading >= 0 ? "+" : ""}${nextLeading.toFixed(2)}pt; blok terkunci tetap)`);
+          const segLabel = isMultiSeg ? ` (Bag.${(p.clickedSegIdx || 0) + 1})` : "";
+          showToast(`🔓 Paragraf ${p.bid}${segLabel} diregangkan ${dH >= 0 ? "+" : ""}${dH}pt (Leading ${nextLeading >= 0 ? "+" : ""}${nextLeading.toFixed(2)}pt; blok terkunci tetap)`);
           return;
         }
         if (!S._freezeUnlockedIds) S._freezeUnlockedIds = {};
@@ -2793,19 +2979,28 @@ function onPointerUp() {
   } else if (p.mode === "resize-text") {
     const patch = p.textStylePatch;
     if (p.inFreezeMode) {
-      const changed = patch && (
-        Math.abs((patch.leading ?? p.origLeading) - p.origLeading) > 0.01 ||
-        Math.abs((patch.tracking ?? p.origTracking) - p.origTracking) > 0.005 ||
-        Math.abs((patch.freeze_w ?? p.origFreezeW) - (p.origFreezeW > 1 ? p.origFreezeW : p.origW)) > 0.5 ||
-        Math.abs((patch.freeze_x ?? p.origFx) - p.origFx) > 0.05 ||
-        Math.abs((patch.freeze_y ?? p.origFy) - p.origFy) > 0.05
-      );
+      const changed = (p.clickedSegCount || 1) > 1
+        ? Boolean(patch && p.textStretchChanged)
+        : (patch && (
+            Math.abs((patch.leading ?? p.origLeading) - p.origLeading) > 0.01 ||
+            Math.abs((patch.tracking ?? p.origTracking) - p.origTracking) > 0.005 ||
+            Math.abs((patch.freeze_w ?? p.origFreezeW) - (p.origFreezeW > 1 ? p.origFreezeW : p.origW)) > 0.5 ||
+            Math.abs((patch.freeze_x ?? p.origFx) - p.origFx) > 0.05 ||
+            Math.abs((patch.freeze_y ?? p.origFy) - p.origFy) > 0.05
+          ));
       if (changed) {
         if (!S._freezeUnlockedIds) S._freezeUnlockedIds = {};
         S._freezeUnlockedIds[p.bid] = true;
         recordEditDraft(p.bid, { style: patch });
         selectBlockById(p.bid, p.page, false);
-        showToast(`🔓 Ukuran teks ${p.bid} diperbarui (blok terkunci lain tetap) — merender otomatis...`);
+        refreshDraftUi();
+        if ((p.clickedSegCount || 1) > 1) {
+          const dH = p.nextStretchDeltaH ?? 0;
+          const nextLeading = Number((p.nextLeading ?? p.origLeading ?? 0).toFixed(2));
+          showToast(`🔓 Paragraf ${p.bid} (Bag.${(p.clickedSegIdx || 0) + 1}) diregangkan ${dH >= 0 ? "+" : ""}${dH}pt (Leading ${nextLeading >= 0 ? "+" : ""}${nextLeading.toFixed(2)}pt; blok terkunci tetap)`);
+        } else {
+          showToast(`🔓 Ukuran teks ${p.bid} diperbarui (blok terkunci lain tetap) — merender otomatis...`);
+        }
         scheduleAutoSave();
       } else {
         p.boxEl.style.left = `${p.origLeft}pt`;
